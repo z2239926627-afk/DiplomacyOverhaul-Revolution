@@ -1,0 +1,13 @@
+{
+  "name": "大革命与共和国 · 外交大修扩展包 (Age of Revolution)",
+  "author": "Gemini",
+  "version": "1.8.0",
+  "description": "让暴君们发抖吧！——《外交大修》纯附加内容子模组，新增革命共和国、革命周期动态局势、革命联盟（地理连通+动态中枢）、共和联邦（Alliance.data持久化+防垄断联邦议会）、主动解放战争与和谈条款适配。",
+  "GUID": "gemini_diplomacy_overhaul_revolution",
+  "targetGameBuild": 719,
+  "UsePublicizedAssembly": true,
+  "Dependencies": [
+    "lapis0x0_diplomacy_overhaul"
+  ],
+  "iconPath": "preview.png"
+}

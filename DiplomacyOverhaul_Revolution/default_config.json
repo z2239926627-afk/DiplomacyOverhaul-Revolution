@@ -1,0 +1,40 @@
+{
+  "rev_group_general": [
+    {
+      "Id": "rev_enabled",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/rev_gov_republic",
+      "BoolVal": true
+    },
+    {
+      "Id": "rev_outbreak_chance",
+      "Type": "INT_SLIDER",
+      "IconPath": "ui/Icons/rev_sit_revolution",
+      "IntVal": 18,
+      "MinIntVal": 5,
+      "MaxIntVal": 60
+    },
+    {
+      "Id": "rev_assassination_chance",
+      "Type": "INT_SLIDER",
+      "IconPath": "ui/Icons/rev_stage_ebb",
+      "IntVal": 15,
+      "MinIntVal": 0,
+      "MaxIntVal": 50
+    },
+    {
+      "Id": "rev_split_city_limit",
+      "Type": "INT_SLIDER",
+      "IconPath": "ui/Icons/rev_gov_league",
+      "IntVal": 8,
+      "MinIntVal": 5,
+      "MaxIntVal": 20
+    },
+    {
+      "Id": "rev_wide_diet_window",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/rev_plot_fed_diet",
+      "BoolVal": true
+    }
+  ]
+}
