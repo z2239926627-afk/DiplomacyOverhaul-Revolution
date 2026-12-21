@@ -1,0 +1,18 @@
+name: Unpack Mod Archive
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack zip and push
+        run: |
+          python3 -c 'import glob, os, zipfile; [zipfile.ZipFile(z).extractall(".") or os.remove(z) for z in glob.glob("*.zip")]'
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Unpack DiplomacyOverhaul_Revolution v1.8.0 source files"
+          git push
