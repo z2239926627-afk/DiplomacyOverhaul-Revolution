@@ -5,8 +5,9 @@ using UnityEngine;
 namespace DiplomacyOverhaul.Revolution
 {
     /// <summary>
-    /// 革命联盟（完全独立于《外交大修》附庸机制）：
-    /// - 地理连通性校验（跨图孤立革命国保持独立革命共和国，版图接近后再并入联盟）；
+    /// 革命联盟（完全独立于《外交大修》附庸机制，支持全球多个独立革命联盟并存）：
+    /// - 按地理连通性（<= 0.40 * MapDiag）将存活革命国划分为多个连通分量；
+    /// - 单国孤立分量保持独立革命共和国，>=2 国连通分量各自选举并维护独立的革命联盟与中央国；
     /// - 动态实力选中央（城市×20 + 兵力 + 热情度，现任 +20% 惯性防抖，每 5 年或成员变动复核）；
     /// - 完整降级闭环（有效成员降至 1 时立即退回革命共和国并恢复单国名牌）；
     /// - 严格限定“热月蜕变”组建共和联邦的条件与归一化褪色公式。
@@ -63,65 +64,82 @@ namespace DiplomacyOverhaul.Revolution
             float mapDiag = Mathf.Max(64f, Mathf.Sqrt(MapBox.width * MapBox.width + MapBox.height * MapBox.height));
             float mergeDist = mapDiag * LeagueMergeDistRatio;
 
-            // 以现有中央国（若无则最强革命国）为种子，按地理连通性（<= 0.40 * MapDiag）扩张连通分量
-            Kingdom seed = RevState.GetActiveCentralState();
-            if (seed == null || !revList.Contains(seed))
-            {
-                seed = revList[0];
-                float bestStr = CalcCentralStrength(seed, false);
-                for (int i = 1; i < revList.Count; i++)
-                {
-                    float s = CalcCentralStrength(revList[i], false);
-                    if (s > bestStr) { bestStr = s; seed = revList[i]; }
-                }
-            }
+            // 按地理连通性（<= 0.40 * MapDiag）划分多个独立连通分量，支持地图不同区域并存多个革命联盟
+            int n = revList.Count;
+            bool[] visited = new bool[n];
+            var components = new List<List<Kingdom>>();
+            var queue = new Queue<int>();
 
-            var connected = new List<Kingdom> { seed };
-            var remaining = new List<Kingdom>(revList);
-            remaining.Remove(seed);
-
-            bool grew = true;
-            while (grew && remaining.Count > 0)
+            for (int i = 0; i < n; i++)
             {
-                grew = false;
-                for (int i = remaining.Count - 1; i >= 0; i--)
+                if (visited[i]) continue;
+                visited[i] = true;
+                queue.Enqueue(i);
+                var comp = new List<Kingdom>();
+                while (queue.Count > 0)
                 {
-                    Kingdom cand = remaining[i];
-                    bool near = false;
-                    for (int j = 0; j < connected.Count; j++)
+                    int cur = queue.Dequeue();
+                    comp.Add(revList[cur]);
+                    for (int j = 0; j < n; j++)
                     {
-                        if (MinCapitalDist(cand, connected[j]) <= mergeDist)
+                        if (visited[j]) continue;
+                        if (MinCapitalDist(revList[cur], revList[j]) <= mergeDist)
                         {
-                            near = true;
-                            break;
+                            visited[j] = true;
+                            queue.Enqueue(j);
                         }
                     }
-                    if (near)
+                }
+                components.Add(comp);
+            }
+
+            int curYear = Date.getCurrentYear();
+            for (int c = 0; c < components.Count; c++)
+            {
+                List<Kingdom> comp = components[c];
+                if (comp.Count < 2)
+                {
+                    if (comp.Count == 1) DowngradeToSoloRepublic(comp[0]);
+                    continue;
+                }
+                SyncSingleLeagueComponent(comp, curYear);
+            }
+        }
+
+        static void SyncSingleLeagueComponent(List<Kingdom> pComponent, int pCurYear)
+        {
+            // 在当前连通分量内查找原中央国（若两联盟扩张合流，取实力更强者为现任中央）
+            Kingdom oldCentral = null;
+            float bestOldStr = float.MinValue;
+            for (int i = 0; i < pComponent.Count; i++)
+            {
+                Kingdom cand = pComponent[i];
+                if (RevState.GetKind(cand) == RevRegimeKind.RevolutionaryLeagueCentral)
+                {
+                    float s = CalcCentralStrength(cand, false);
+                    if (s > bestOldStr)
                     {
-                        connected.Add(cand);
-                        remaining.RemoveAt(i);
-                        grew = true;
+                        bestOldStr = s;
+                        oldCentral = cand;
                     }
                 }
             }
 
-            // 远方孤立革命国保持独立革命共和国身份，避免跨海强行合并大名牌
-            for (int i = 0; i < remaining.Count; i++)
-                DowngradeToSoloRepublic(remaining[i]);
-
-            if (connected.Count < 2)
+            bool membershipChanged = false;
+            if (oldCentral != null)
             {
-                if (connected.Count == 1) DowngradeToSoloRepublic(connected[0]);
-                return;
+                for (int i = 0; i < pComponent.Count; i++)
+                {
+                    if (RevState.GetLeagueCentralId(pComponent[i]) != oldCentral.id)
+                    {
+                        membershipChanged = true;
+                        break;
+                    }
+                }
             }
 
-            // 动态实力选中央（成员变动或满 5 年复核，现任加 20% 惯性防抖）
-            Kingdom oldCentral = RevState.GetActiveCentralState();
-            if (oldCentral != null && !connected.Contains(oldCentral)) oldCentral = null;
-
-            int curYear = Date.getCurrentYear();
-            bool shouldReview = oldCentral == null ||
-                                (curYear - RevState.GetLeagueReviewYear(oldCentral) >= CentralReviewIntervalYears);
+            bool shouldReview = oldCentral == null || membershipChanged ||
+                                (pCurYear - RevState.GetLeagueReviewYear(oldCentral) >= CentralReviewIntervalYears);
 
             Kingdom central = oldCentral;
             bool newlyFormed = oldCentral == null;
@@ -129,9 +147,9 @@ namespace DiplomacyOverhaul.Revolution
             {
                 Kingdom best = null;
                 float bestScore = float.MinValue;
-                for (int i = 0; i < connected.Count; i++)
+                for (int i = 0; i < pComponent.Count; i++)
                 {
-                    Kingdom cand = connected[i];
+                    Kingdom cand = pComponent[i];
                     float score = CalcCentralStrength(cand, cand == oldCentral);
                     if (score > bestScore)
                     {
@@ -139,14 +157,14 @@ namespace DiplomacyOverhaul.Revolution
                         best = cand;
                     }
                 }
-                central = best ?? connected[0];
+                central = best ?? pComponent[0];
             }
 
-            // 继承全联盟最大停战冷却年限，防止中央更迭丢失停战期
+            // 继承当前联盟内最大停战冷却年限，防止中央更迭丢失停战期
             int maxTruce = 0;
-            for (int i = 0; i < connected.Count; i++)
+            for (int i = 0; i < pComponent.Count; i++)
             {
-                int t = RevState.GetTruceUntil(connected[i]);
+                int t = RevState.GetTruceUntil(pComponent[i]);
                 if (t > maxTruce) maxTruce = t;
             }
 
@@ -156,7 +174,7 @@ namespace DiplomacyOverhaul.Revolution
             bool centralChanged = central != oldCentral;
             RevState.SetKind(central, RevRegimeKind.RevolutionaryLeagueCentral);
             RevState.SetLeagueCentralId(central, central.id);
-            RevState.SetLeagueReviewYear(central, curYear);
+            RevState.SetLeagueReviewYear(central, pCurYear);
             if (maxTruce > RevState.GetTruceUntil(central))
                 RevState.SetTruceUntil(central, maxTruce);
             RevTraits.SyncKingdomTraits(central);
@@ -167,9 +185,9 @@ namespace DiplomacyOverhaul.Revolution
                 RevLogs.Emit(RevLogs.LeagueFormed, pos, null, central, central.name);
             }
 
-            for (int i = 0; i < connected.Count; i++)
+            for (int i = 0; i < pComponent.Count; i++)
             {
-                Kingdom member = connected[i];
+                Kingdom member = pComponent[i];
                 if (member == central) continue;
 
                 if (DiplomacyOverhaul.Vassals.IsVassal(member))
@@ -374,8 +392,7 @@ namespace DiplomacyOverhaul.Revolution
         {
             if (pMember == null || !pMember.isAlive()) return;
 
-            long centralId = RevState.GetLeagueCentralId(pMember);
-            Kingdom central = centralId >= 0 ? World.world.kingdoms.get(centralId) : RevState.GetActiveCentralState();
+            Kingdom central = RevState.GetLeagueCentralFor(pMember);
 
             if (DiplomacyOverhaul.Vassals.GetOverlord(pMember) != null)
                 DiplomacyOverhaul.Vassals.Release(pMember);

@@ -8,7 +8,8 @@ namespace DiplomacyOverhaul.Revolution
 {
     /// <summary>
     /// 全部采用非侵入式 Harmony 补丁，零改动《外交大修》源码文件。
-    /// - 致命跨模组反射（PeaceTalks.CanTalk / Settle）失败触发 RevSafety.DisableCore 熔断；
+    /// - 全部跨模组非公开/字符串方法均通过 Prepare()+TargetMethod() 反射绑定，缺失时触发 RevSafety.DisableCore 熔断；
+    /// - 所有补丁主体均具备异常隔离保护，运行期异常归口 RevSafety.Fail / WarnOnce；
     /// - 表现层反射（BorderMap / AllianceWindow）失败仅 WarnOnce 安全跳过；
     /// - 补挂 SaveManager.loadData 读档缓存重建与 KingdomManager.removeObject 灭国前保护领移交拦截。
     /// </summary>
@@ -17,6 +18,7 @@ namespace DiplomacyOverhaul.Revolution
     {
         public static void RebuildCachesAndRefreshWarriors()
         {
+            RevolutionManager.ResetSession();
             RevState.RebuildCache();
             if (World.world?.kingdoms == null) return;
             foreach (Kingdom k in World.world.kingdoms)
@@ -37,11 +39,16 @@ namespace DiplomacyOverhaul.Revolution
     {
         static void Postfix()
         {
-            RevState.ResetSession();
-            RepublicanFederation.ResetSession();
-            FederalDietTab.ResetSession();
-            FederalDietWindow.ResetSession();
-            RevSafety.Reset();
+            try
+            {
+                RevState.ResetSession();
+                RevolutionManager.ResetSession();
+                RepublicanFederation.ResetSession();
+                FederalDietTab.ResetSession();
+                FederalDietWindow.ResetSession();
+                RevSafety.Reset();
+            }
+            catch (Exception e) { RevSafety.Fail("清档重置", e); }
         }
     }
 
@@ -114,9 +121,20 @@ namespace DiplomacyOverhaul.Revolution
         }
     }
 
-    [HarmonyPatch(typeof(DiplomacyOverhaul.Clock), "Yearly")]
+    // Critical 跨模组绑定：Clock.Yearly
+    [HarmonyPatch]
     static class Hook_RevYearly
     {
+        static bool Prepare()
+        {
+            if (TargetMethod() != null) return true;
+            RevSafety.DisableCore("bind_clock_yearly", "未能绑定 DiplomacyOverhaul.Clock.Yearly");
+            return false;
+        }
+
+        static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(DiplomacyOverhaul.Clock), "Yearly", Type.EmptyTypes);
+
         static void Postfix()
         {
             RevSafety.Guard("年度结算", RevolutionManager.YearlyAll);
@@ -129,12 +147,16 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(Kingdom pKingdom, ref KingdomTrait __result)
         {
             if (!RevSafety.Active || pKingdom == null) return;
-            RevState.EnsureCache();
-            string expected = RevTraits.GetExpectedGovTraitId(pKingdom);
-            if (!string.IsNullOrEmpty(expected))
+            try
             {
-                __result = AssetManager.kingdoms_traits.get(expected) ?? __result;
+                RevState.EnsureCache();
+                string expected = RevTraits.GetExpectedGovTraitId(pKingdom);
+                if (!string.IsNullOrEmpty(expected))
+                {
+                    __result = AssetManager.kingdoms_traits.get(expected) ?? __result;
+                }
             }
+            catch (Exception e) { RevSafety.Fail("政体特质解析", e); }
         }
     }
 
@@ -144,22 +166,30 @@ namespace DiplomacyOverhaul.Revolution
         static bool Prefix(Kingdom pKingdom, ref string __result)
         {
             if (!RevSafety.Active || pKingdom == null) return true;
-            switch (RevState.GetKind(pKingdom))
+            try
             {
-                case RevRegimeKind.RevolutionaryRepublic:
-                    __result = LM.Get("rev_regime_republic");
-                    return false;
-                case RevRegimeKind.RevolutionaryLeagueCentral:
-                    __result = LM.Get("rev_regime_league_central");
-                    return false;
-                case RevRegimeKind.RevolutionaryLeagueMember:
-                    __result = LM.Get("rev_regime_league_sister");
-                    return false;
-                case RevRegimeKind.RepublicanFederation:
-                    __result = LM.Get(RevState.IsFedCentral(pKingdom) ? "rev_regime_fed_central" : "rev_regime_fed_member");
-                    return false;
-                default:
-                    return true;
+                switch (RevState.GetKind(pKingdom))
+                {
+                    case RevRegimeKind.RevolutionaryRepublic:
+                        __result = LM.Get("rev_regime_republic");
+                        return false;
+                    case RevRegimeKind.RevolutionaryLeagueCentral:
+                        __result = LM.Get("rev_regime_league_central");
+                        return false;
+                    case RevRegimeKind.RevolutionaryLeagueMember:
+                        __result = LM.Get("rev_regime_league_sister");
+                        return false;
+                    case RevRegimeKind.RepublicanFederation:
+                        __result = LM.Get(RevState.IsFedCentral(pKingdom) ? "rev_regime_fed_central" : "rev_regime_fed_member");
+                        return false;
+                    default:
+                        return true;
+                }
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("政体名称解析", e);
+                return true;
             }
         }
     }
@@ -169,9 +199,18 @@ namespace DiplomacyOverhaul.Revolution
     {
         static bool Prefix(Kingdom pKingdom, ref string __result)
         {
-            if (!RevSafety.Active || !RevState.IsRevolutionary(pKingdom)) return true;
-            __result = "rev_ruler_leader";
-            return false;
+            if (!RevSafety.Active || pKingdom == null) return true;
+            try
+            {
+                if (!RevState.IsRevolutionary(pKingdom)) return true;
+                __result = "rev_ruler_leader";
+                return false;
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("统治者头衔解析", e);
+                return true;
+            }
         }
     }
 
@@ -181,46 +220,110 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(Kingdom pKingdom, SituationTally __result)
         {
             if (!RevSafety.Active || pKingdom == null || __result == null) return;
-            if (RevConfig.OutbreakChance <= 0f) return;
-            if (pKingdom.countCities() < RevolutionManager.MinOutbreakCities) return;
-            if (DiplomacyOverhaul.Cycle.Get(pKingdom) != CyclePhase.Decline) return;
-            if (RevState.IsRevolutionary(pKingdom)) return;
-            float chance = RevConfig.OutbreakChance;
-            if (RevState.IsFederation(pKingdom) || DiplomacyOverhaul.Government.IsRepublic(pKingdom))
-                chance *= RevolutionManager.RepublicOutbreakMultiplier;
-            __result.pressures.Add((RevSituation.DeclineRiskRow, -chance * 10f));
+            try
+            {
+                if (RevConfig.OutbreakChance <= 0f) return;
+                if (pKingdom.countCities() < RevolutionManager.MinOutbreakCities) return;
+                if (DiplomacyOverhaul.Cycle.Get(pKingdom) != CyclePhase.Decline) return;
+                if (RevState.IsRevolutionary(pKingdom)) return;
+
+                bool isRep = RevState.IsFederation(pKingdom) || DiplomacyOverhaul.Government.IsRepublic(pKingdom);
+                float pressure = isRep ? -0.2f : -0.5f;
+                __result.pressures.Add((RevSituation.DeclineRiskRow, pressure));
+                __result.total += pressure;
+            }
+            catch (Exception e) { RevSafety.Fail("衰落局势革命压力计算", e); }
         }
     }
 
-    [HarmonyPatch(typeof(DiplomacyOverhaul.Regime), "TryElect")]
+    // Critical 跨模组绑定：Regime.TryElect
+    [HarmonyPatch]
     static class Hook_RevBlockElection
     {
+        static bool Prepare()
+        {
+            if (TargetMethod() != null) return true;
+            RevSafety.DisableCore("bind_regime_tryelect", "未能绑定 DiplomacyOverhaul.Regime.TryElect");
+            return false;
+        }
+
+        static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(DiplomacyOverhaul.Regime), "TryElect", new[] { typeof(Kingdom) });
+
         static bool Prefix(Kingdom pKingdom, ref bool __result)
         {
-            if (!RevSafety.Active || !RevState.IsRevolutionary(pKingdom)) return true;
-            __result = false;
-            return false;
+            if (!RevSafety.Active || pKingdom == null) return true;
+            try
+            {
+                if (!RevState.IsRevolutionary(pKingdom)) return true;
+                __result = false;
+                return false;
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("屏蔽常规选举", e);
+                return true;
+            }
         }
     }
 
-    [HarmonyPatch(typeof(DiplomacyOverhaul.Regime), "TryMutiny")]
+    // Critical 跨模组绑定：Regime.TryMutiny
+    [HarmonyPatch]
     static class Hook_RevBlockMutiny
     {
+        static bool Prepare()
+        {
+            if (TargetMethod() != null) return true;
+            RevSafety.DisableCore("bind_regime_trymutiny", "未能绑定 DiplomacyOverhaul.Regime.TryMutiny");
+            return false;
+        }
+
+        static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(DiplomacyOverhaul.Regime), "TryMutiny", new[] { typeof(Kingdom) });
+
         static bool Prefix(Kingdom pKingdom, ref bool __result)
         {
-            if (!RevSafety.Active || !RevState.IsRevolutionary(pKingdom)) return true;
-            __result = false;
-            return false;
+            if (!RevSafety.Active || pKingdom == null) return true;
+            try
+            {
+                if (!RevState.IsRevolutionary(pKingdom)) return true;
+                __result = false;
+                return false;
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("屏蔽常规军变", e);
+                return true;
+            }
         }
     }
 
-    [HarmonyPatch(typeof(DiplomacyOverhaul.Regime), "TryCrown")]
+    // Critical 跨模组绑定：Regime.TryCrown
+    [HarmonyPatch]
     static class Hook_RevBlockCrown
     {
+        static bool Prepare()
+        {
+            if (TargetMethod() != null) return true;
+            RevSafety.DisableCore("bind_regime_trycrown", "未能绑定 DiplomacyOverhaul.Regime.TryCrown");
+            return false;
+        }
+
+        static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(DiplomacyOverhaul.Regime), "TryCrown", new[] { typeof(Kingdom) });
+
         static bool Prefix(Kingdom pKingdom)
         {
-            if (!RevSafety.Active || !RevState.IsRevolutionary(pKingdom)) return true;
-            return false;
+            if (!RevSafety.Active || pKingdom == null) return true;
+            try
+            {
+                return !RevState.IsRevolutionary(pKingdom);
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("屏蔽常规加冕", e);
+                return true;
+            }
         }
     }
 
@@ -229,8 +332,16 @@ namespace DiplomacyOverhaul.Revolution
     {
         static bool Prefix(Kingdom pKingdom)
         {
-            if (!RevSafety.Active || !RevState.IsRevolutionary(pKingdom)) return true;
-            return false;
+            if (!RevSafety.Active || pKingdom == null) return true;
+            try
+            {
+                return !RevState.IsRevolutionary(pKingdom);
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("屏蔽常规改制", e);
+                return true;
+            }
         }
     }
 
@@ -239,19 +350,47 @@ namespace DiplomacyOverhaul.Revolution
     {
         static bool Prefix(Kingdom pKingdom, ref CyclePhase __result)
         {
-            if (!RevSafety.Active || !RevState.IsRevolutionary(pKingdom)) return true;
-            __result = CyclePhase.None;
-            return false;
+            if (!RevSafety.Active || pKingdom == null) return true;
+            try
+            {
+                if (!RevState.IsRevolutionary(pKingdom)) return true;
+                __result = CyclePhase.None;
+                return false;
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("屏蔽王朝周期读取", e);
+                return true;
+            }
         }
     }
 
-    [HarmonyPatch(typeof(DiplomacyOverhaul.Cycle), "Update")]
+    // Critical 跨模组绑定：Cycle.Update
+    [HarmonyPatch]
     static class Hook_RevExcludeCycleUpdate
     {
+        static bool Prepare()
+        {
+            if (TargetMethod() != null) return true;
+            RevSafety.DisableCore("bind_cycle_update", "未能绑定 DiplomacyOverhaul.Cycle.Update");
+            return false;
+        }
+
+        static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(DiplomacyOverhaul.Cycle), "Update", new[] { typeof(Kingdom), typeof(bool) });
+
         static bool Prefix(Kingdom pKingdom)
         {
-            if (!RevSafety.Active || !RevState.IsRevolutionary(pKingdom)) return true;
-            return false;
+            if (!RevSafety.Active || pKingdom == null) return true;
+            try
+            {
+                return !RevState.IsRevolutionary(pKingdom);
+            }
+            catch (Exception e)
+            {
+                RevSafety.Fail("屏蔽王朝周期推进", e);
+                return true;
+            }
         }
     }
 
@@ -286,23 +425,27 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(City __instance, ref float __result)
         {
             if (!RevSafety.Active || __instance?.kingdom == null) return;
-            Kingdom k = __instance.kingdom;
-            if (RevState.IsRevolutionary(k))
+            try
             {
-                RevStage st = RevState.GetStage(k);
-                __result *= st == RevStage.Climax ? 1.35f : (st == RevStage.Ebb ? 1.15f : 1.28f);
-            }
-            else if (RevState.IsFederation(k))
-            {
-                int structPol = RevState.GetFedStructure(k);
-                if (RevState.IsFedCentral(k))
-                    __result *= FederalDiet.GetCentralMobilizationMultiplier(structPol);
-                else
-                    __result *= FederalDiet.GetMemberStructureMobilizationMultiplier(structPol);
+                Kingdom k = __instance.kingdom;
+                if (RevState.IsRevolutionary(k))
+                {
+                    RevStage st = RevState.GetStage(k);
+                    __result *= st == RevStage.Climax ? 1.35f : (st == RevStage.Ebb ? 1.15f : 1.28f);
+                }
+                else if (RevState.IsFederation(k))
+                {
+                    int structPol = RevState.GetFedStructure(k);
+                    if (RevState.IsFedCentral(k))
+                        __result *= FederalDiet.GetCentralMobilizationMultiplier(structPol);
+                    else
+                        __result *= FederalDiet.GetMemberStructureMobilizationMultiplier(structPol);
 
-                if (World.world?.wars != null && World.world.wars.hasWars(k))
-                    __result *= FederalDiet.GetMemberWarMobilizationMultiplier(RevState.GetFedDefense(k));
+                    if (World.world?.wars != null && World.world.wars.hasWars(k))
+                        __result *= FederalDiet.GetMemberWarMobilizationMultiplier(RevState.GetFedDefense(k));
+                }
             }
+            catch (Exception e) { RevSafety.Fail("动员倍率加成", e); }
         }
     }
 
@@ -314,56 +457,62 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(Actor __instance)
         {
             if (!RevSafety.Active || __instance == null || !__instance.isWarrior()) return;
-            Kingdom k = __instance.kingdom;
-            if (k == null) return;
-            if (!RevState.TryGetFastState(k.id, out RevKingdomFastState fs)) return;
-
-            if (fs.IsRev)
+            try
             {
-                if (fs.RevStage == RevStage.Climax)
-                {
-                    __instance.stats["damage"] *= 1.25f;
-                    __instance.stats["health"] *= 1.10f;
-                    __instance.stats["armor"] += 5f;
-                    __instance.stats["speed"] += 5f;
-                }
-                else if (fs.RevStage == RevStage.Start)
-                {
-                    __instance.stats["damage"] *= 1.15f;
-                    __instance.stats["health"] *= 1.10f;
-                    __instance.stats["armor"] += 3f;
-                    __instance.stats["speed"] += 4f;
-                }
-                else if (fs.RevStage == RevStage.Ebb)
-                {
-                    __instance.stats["speed"] += 2f;
-                }
-                return;
-            }
+                Kingdom k = __instance.kingdom;
+                if (k == null) return;
+                if (!RevState.TryGetFastState(k.id, out RevKingdomFastState fs)) return;
 
-            if (fs.IsFed && fs.FedAtWar)
-            {
-                if (fs.FedStructure == (int)FedStructurePolicy.Tight)
+                if (fs.IsRev)
                 {
-                    __instance.stats["armor"] += 3f;
-                    __instance.stats["speed"] += 2f;
+                    if (fs.RevStage == RevStage.Climax)
+                    {
+                        __instance.stats["damage"] *= 1.25f;
+                        __instance.stats["health"] *= 1.10f;
+                        __instance.stats["armor"] += 5f;
+                        __instance.stats["speed"] += 5f;
+                    }
+                    else if (fs.RevStage == RevStage.Start)
+                    {
+                        __instance.stats["damage"] *= 1.15f;
+                        __instance.stats["health"] *= 1.10f;
+                        __instance.stats["armor"] += 3f;
+                        __instance.stats["speed"] += 4f;
+                    }
+                    else if (fs.RevStage == RevStage.Ebb)
+                    {
+                        __instance.stats["speed"] += 2f;
+                    }
+                    return;
                 }
-                if (fs.FedDefense >= (int)FedDefensePolicy.JointArmy)
+
+                if (fs.IsFed && fs.FedAtWar)
                 {
-                    __instance.stats["armor"] += 5f;
-                    __instance.stats["speed"] += 4f;
+                    if (fs.FedStructure == (int)FedStructurePolicy.Tight)
+                    {
+                        __instance.stats["armor"] += 3f;
+                        __instance.stats["speed"] += 2f;
+                    }
+                    if (fs.FedDefense >= (int)FedDefensePolicy.JointArmy)
+                    {
+                        __instance.stats["armor"] += 5f;
+                        __instance.stats["speed"] += 4f;
+                    }
                 }
             }
+            catch (Exception e) { RevSafety.Fail("战士属性热路径加成", e); }
         }
     }
 
-    // 领袖死亡实时监听：O(1) 快速过滤非领袖死亡；自然老死/战死走革命委员会补选与热情 -8（而非一刀暴毙）
+    // 领袖死亡实时监听：O(1) 快速过滤非领袖死亡；先消费本模组内部刺杀/处决标记以防跨帧二次触发
     [HarmonyPatch(typeof(Actor), nameof(Actor.die))]
     static class Hook_RevLeaderDeath
     {
         static void Postfix(Actor __instance)
         {
-            if (!RevSafety.Active || __instance == null || RevState.SuppressLeaderDeathHook) return;
+            if (!RevSafety.Active || __instance == null) return;
+            if (RevState.ConsumeAssassinating(__instance.id)) return;
+            if (RevState.SuppressLeaderDeathHook) return;
             if (!RevState.IsTrackedLeaderFast(__instance.id)) return;
             RevSafety.Guard("领袖身亡补选", () =>
             {
@@ -387,28 +536,21 @@ namespace DiplomacyOverhaul.Revolution
                     RevState.RecordWarParticipants(__result);
                     if (!__result.isTotalWar())
                     {
-                        Kingdom leagueCentral = null;
+                        var syncedCentrals = new HashSet<long>();
                         foreach (Kingdom k in __result.getAttackers())
                         {
-                            if (k != null && k.isAlive() && RevState.IsRevolutionary(k))
-                            {
-                                leagueCentral = RevState.GetActiveCentralState();
-                                break;
-                            }
+                            if (k == null || !k.isAlive() || !RevState.IsRevolutionary(k)) continue;
+                            Kingdom central = RevState.GetLeagueCentralFor(k);
+                            if (central != null && central.isAlive() && syncedCentrals.Add(central.id))
+                                RevWars.SyncLeagueWars(central);
                         }
-                        if (leagueCentral == null)
+                        foreach (Kingdom k in __result.getDefenders())
                         {
-                            foreach (Kingdom k in __result.getDefenders())
-                            {
-                                if (k != null && k.isAlive() && RevState.IsRevolutionary(k))
-                                {
-                                    leagueCentral = RevState.GetActiveCentralState();
-                                    break;
-                                }
-                            }
+                            if (k == null || !k.isAlive() || !RevState.IsRevolutionary(k)) continue;
+                            Kingdom central = RevState.GetLeagueCentralFor(k);
+                            if (central != null && central.isAlive() && syncedCentrals.Add(central.id))
+                                RevWars.SyncLeagueWars(central);
                         }
-                        if (leagueCentral != null && leagueCentral.isAlive())
-                            RevWars.SyncLeagueWars(leagueCentral);
                     }
                 }
                 RevState.RefreshFedWarCache();
@@ -449,11 +591,15 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(War pWar, Kingdom pKingdom, ref bool __result)
         {
             if (!__result || !RevSafety.Active || pWar == null || pKingdom == null) return;
-            if (!RevState.IsLeagueMember(pKingdom)) return;
-            long centralId = RevState.GetLeagueCentralId(pKingdom);
-            Kingdom central = centralId >= 0 ? World.world?.kingdoms?.get(centralId) : null;
-            if (central != null && central.isAlive() && pWar.onTheSameSide(pKingdom, central))
-                __result = false;
+            try
+            {
+                if (!RevState.IsLeagueMember(pKingdom)) return;
+                long centralId = RevState.GetLeagueCentralId(pKingdom);
+                Kingdom central = centralId >= 0 ? World.world?.kingdoms?.get(centralId) : null;
+                if (central != null && central.isAlive() && pWar.onTheSameSide(pKingdom, central))
+                    __result = false;
+            }
+            catch (Exception e) { RevSafety.Fail("联盟成员单独媾和限制", e); }
         }
     }
 
@@ -490,23 +636,31 @@ namespace DiplomacyOverhaul.Revolution
         static bool Prefix(Kingdom pKingdom)
         {
             if (!RevSafety.Active || pKingdom == null) return true;
-            if (RevState.IsRevolutionary(pKingdom))
+            try
             {
-                RevTraits.SyncKingdomTraits(pKingdom);
-                return false;
-            }
-            if (RevState.IsFederation(pKingdom))
-            {
-                if (!DiplomacyOverhaul.Government.IsRepublic(pKingdom))
+                if (RevState.IsRevolutionary(pKingdom))
                 {
-                    RepublicanFederation.RemoveMemberFromFederation(pKingdom, true);
-                    return true;
+                    RevTraits.SyncKingdomTraits(pKingdom);
+                    return false;
                 }
-                RevTraits.SyncKingdomTraits(pKingdom);
-                return false;
+                if (RevState.IsFederation(pKingdom))
+                {
+                    if (!DiplomacyOverhaul.Government.IsRepublic(pKingdom))
+                    {
+                        RepublicanFederation.RemoveMemberFromFederation(pKingdom, true);
+                        return true;
+                    }
+                    RevTraits.SyncKingdomTraits(pKingdom);
+                    return false;
+                }
+                RevTraits.StripLeakedTraits(pKingdom);
+                return true;
             }
-            RevTraits.StripLeakedTraits(pKingdom);
-            return true;
+            catch (Exception e)
+            {
+                RevSafety.Fail("政体特质同步防护", e);
+                return true;
+            }
         }
     }
 
@@ -516,13 +670,17 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(Alliance __instance, Kingdom pKingdom, ref bool __result)
         {
             if (!__result || !RevSafety.Active || __instance == null) return;
-            if (RevState.IsRevolutionary(pKingdom))
+            try
             {
-                __result = false;
-                return;
+                if (RevState.IsRevolutionary(pKingdom))
+                {
+                    __result = false;
+                    return;
+                }
+                if (RepublicanFederation.IsFederationAlliance(__instance) && !RepublicanFederation.CanBeFederationMember(pKingdom))
+                    __result = false;
             }
-            if (RepublicanFederation.IsFederationAlliance(__instance) && !RepublicanFederation.CanBeFederationMember(pKingdom))
-                __result = false;
+            catch (Exception e) { RevSafety.Fail("联邦联盟准入校验", e); }
         }
     }
 
@@ -532,13 +690,21 @@ namespace DiplomacyOverhaul.Revolution
         static bool Prefix(Alliance __instance, Kingdom pKingdom, ref bool __result)
         {
             if (!RevSafety.Active || __instance == null || pKingdom == null) return true;
-            if (RevState.IsRevolutionary(pKingdom) ||
-                (RepublicanFederation.IsFederationAlliance(__instance) && !RepublicanFederation.CanBeFederationMember(pKingdom)))
+            try
             {
-                __result = false;
-                return false;
+                if (RevState.IsRevolutionary(pKingdom) ||
+                    (RepublicanFederation.IsFederationAlliance(__instance) && !RepublicanFederation.CanBeFederationMember(pKingdom)))
+                {
+                    __result = false;
+                    return false;
+                }
+                return true;
             }
-            return true;
+            catch (Exception e)
+            {
+                RevSafety.Fail("联邦联盟加入拦截", e);
+                return true;
+            }
         }
     }
 
@@ -580,7 +746,11 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(Kingdom pKingdom, ref int __result)
         {
             if (!RevSafety.Active || pKingdom == null || !RevState.IsFederation(pKingdom)) return;
-            __result = UnityEngine.Mathf.RoundToInt(10 * DiplomacyOverhaul.Policies.WarTimeoutFactor(pKingdom));
+            try
+            {
+                __result = UnityEngine.Mathf.RoundToInt(10 * DiplomacyOverhaul.Policies.WarTimeoutFactor(pKingdom));
+            }
+            catch (Exception e) { RevSafety.Fail("联邦战争超时计算", e); }
         }
     }
 
@@ -609,18 +779,22 @@ namespace DiplomacyOverhaul.Revolution
         static void Postfix(ref object pOuter, ref object pInner)
         {
             if (!RevSafety.Active) return;
-            MetaTypeAsset layer = _fiLayer?.GetValue(null) as MetaTypeAsset;
-            if (layer == null || layer.id != "alliance") return;
-
-            Kingdom k = pOuter as Kingdom ?? pInner as Kingdom;
-            if (k == null || !RevState.IsLeagueMember(k)) return;
-            long centralId = RevState.GetLeagueCentralId(k);
-            Kingdom central = centralId >= 0 ? World.world?.kingdoms?.get(centralId) : null;
-            if (central != null && central.isAlive())
+            try
             {
-                pOuter = central;
-                pInner = central;
+                MetaTypeAsset layer = _fiLayer?.GetValue(null) as MetaTypeAsset;
+                if (layer == null || layer.id != "alliance") return;
+
+                Kingdom k = pOuter as Kingdom ?? pInner as Kingdom;
+                if (k == null || !RevState.IsLeagueMember(k)) return;
+                long centralId = RevState.GetLeagueCentralId(k);
+                Kingdom central = centralId >= 0 ? World.world?.kingdoms?.get(centralId) : null;
+                if (central != null && central.isAlive())
+                {
+                    pOuter = central;
+                    pInner = central;
+                }
             }
+            catch (Exception e) { RevSafety.WarnOnce("bordermap_owners_err", $"渲染联盟视图革命联盟边界异常：{e.Message}"); }
         }
     }
 

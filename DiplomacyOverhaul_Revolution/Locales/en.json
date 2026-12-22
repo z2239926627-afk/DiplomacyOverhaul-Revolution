@@ -197,5 +197,7 @@
   "opinion_rev_liberation_grace": "Gratitude of Liberation",
   "plot_rev_plot_elevate_fed": "Elevate Alliance to Federation",
   "plot_rev_plot_elevate_fed_info": "$initiator$ is rallying its all-republic alliance to ratify a Federal Charter and elevate into a Republican Federation",
-  "plot_rev_plot_elevate_fed_info_base": "An ordinary alliance of independent republics lasting at least 10 years ratifies a charter to elevate directly into a Republican Federation"
+  "plot_rev_plot_elevate_fed_info_base": "An ordinary alliance of independent republics lasting at least 10 years ratifies a charter to elevate directly into a Republican Federation",
+  "rev_debug_log": "Write Debug Log File",
+  "rev_debug_log Description": "Writes mod events, NML logs, and error stack traces to revolution_debug.log in the WorldBox data folder (off by default, auto-rotates at 2 MB)"
 }

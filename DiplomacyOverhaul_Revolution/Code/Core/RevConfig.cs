@@ -11,6 +11,7 @@ namespace DiplomacyOverhaul.Revolution
         public static float AssassinationChance => GetInt("rev_group_general", "rev_assassination_chance", 15) / 100f;
         public static int SplitCityLimit => GetInt("rev_group_general", "rev_split_city_limit", 8);
         public static bool WideDietWindow => GetBool("rev_group_general", "rev_wide_diet_window", true);
+        public static bool DebugLog => GetBool("rev_group_general", "rev_debug_log", false);
 
 #if REV_DEV
         public static bool DevFastMode => GetBool("rev_group_dev", "rev_dev_fast_mode", false);

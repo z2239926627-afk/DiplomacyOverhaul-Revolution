@@ -12,6 +12,9 @@ namespace DiplomacyOverhaul.Revolution
         const int TruceYears = 5;
         const int FedSubmissionRejoinBanYears = 10;
         const int LiberationGraceYears = 10;
+        const float RenewedCounterDistRatio = 0.45f;
+        const float RenewedCounterJoinChance = 0.22f;
+        const int RenewedCounterMaxJoinersPerYear = 2;
         const string KeyTreaty = "vd_treaty";
         const string KeyTreatyAttackers = "vd_treaty_att";
         const string KeyTreatyCeded = "vd_treaty_ceded";
@@ -306,18 +309,18 @@ namespace DiplomacyOverhaul.Revolution
         }
 
         /// <summary>
-        /// 自定义和谈结算：
-        /// - 拦截革命战争、解放战争、涉及革命国的战争，以及共和联邦成员面临 Submission（称臣）；
-        /// - 对联邦成员面临 Submission 施加等价政治代价（重创时强制中立化退盟 + 10 年重入禁令 + 赔款 25% + 多城割让 1 边城），杜绝“免附庸金身”。
+        /// 自定义和谈结算（最小化拦截范围）：
+        /// - 仅拦截本模组专属战争（革命战争、解放战争）以及共和联邦成员面临 Submission（称臣）；
+        /// - 涉及革命国的常规战争放行回《外交大修》原生 PeaceTalks.Settle，完整保留割让附庸、称臣、屈辱修正与单独媾和；
+        /// - 世界日志按实际割城数区分 Cession / Reparations / White，避免无割城时误报“割让”。
         /// </summary>
         public static bool HandleCustomPeaceSettle(War pWar, Kingdom pWinner, Kingdom pLoser, DiplomacyOverhaul.Treaty pTreaty)
         {
             if (pWar == null || pWinner == null || pLoser == null) return false;
 
             bool isSpecialWar = RevWars.IsRevolutionWar(pWar) || RevWars.IsLiberationWar(pWar);
-            bool involvesRev = RevState.IsRevolutionary(pWinner) || RevState.IsRevolutionary(pLoser);
             bool blocksFedSubmission = pTreaty == DiplomacyOverhaul.Treaty.Submission && RevState.IsFederation(pLoser);
-            if (!isSpecialWar && !involvesRev && !blocksFedSubmission) return false;
+            if (!isSpecialWar && !blocksFedSubmission) return false;
 
             bool whole = pWar.isMainAttacker(pWinner) && pWar.isMainDefender(pLoser) ||
                          pWar.isMainDefender(pWinner) && pWar.isMainAttacker(pLoser);
@@ -332,21 +335,23 @@ namespace DiplomacyOverhaul.Revolution
                 pWar.leaveWar(exiting);
                 if (pTreaty >= DiplomacyOverhaul.Treaty.Reparations)
                     TransferGoldReparations(pLoser, pWinner, 15);
+                int sepCeded = 0;
                 if (blocksFedSubmission && exiting == pLoser)
-                    ApplyFedSubmissionPenalty(pWar, pWinner, pLoser);
-                EmitPeaceWorldLog(pTreaty, where, attacker, defender, pWinner, pLoser);
+                    sepCeded = ApplyFedSubmissionPenalty(pWar, pWinner, pLoser);
+                EmitPeaceWorldLog(pTreaty, sepCeded, where, attacker, defender, pWinner, pLoser);
                 return true;
             }
 
             int cededCount = 0;
-            if (blocksFedSubmission && !isSpecialWar && !involvesRev)
+            if (blocksFedSubmission && !isSpecialWar)
                 cededCount = ApplyFedSubmissionPenalty(pWar, pWinner, pLoser);
+
+            DiplomacyOverhaul.Treaty recorded = pTreaty == DiplomacyOverhaul.Treaty.White
+                ? DiplomacyOverhaul.Treaty.White
+                : (cededCount > 0 ? DiplomacyOverhaul.Treaty.Cession : DiplomacyOverhaul.Treaty.Reparations);
 
             if (pWar.data != null)
             {
-                DiplomacyOverhaul.Treaty recorded = blocksFedSubmission && !isSpecialWar && !involvesRev
-                    ? (cededCount > 0 ? DiplomacyOverhaul.Treaty.Cession : DiplomacyOverhaul.Treaty.Reparations)
-                    : pTreaty;
                 pWar.data.set(KeyTreaty, (int)recorded);
                 pWar.data.set(KeyTreatyAttackers, attackersWin ? 1 : 0);
                 pWar.data.set(KeyTreatyCeded, cededCount);
@@ -372,7 +377,7 @@ namespace DiplomacyOverhaul.Revolution
                 RevState.SuppressEndWarHook = false;
             }
 
-            EmitPeaceWorldLog(pTreaty, where, attacker, defender, pWinner, pLoser);
+            EmitPeaceWorldLog(pTreaty, cededCount, where, attacker, defender, pWinner, pLoser);
             return true;
         }
 
@@ -413,7 +418,7 @@ namespace DiplomacyOverhaul.Revolution
             return ceded;
         }
 
-        static void EmitPeaceWorldLog(DiplomacyOverhaul.Treaty pTreaty, Vector2 pWhere, Kingdom pAttacker, Kingdom pDefender, Kingdom pWinner, Kingdom pLoser)
+        static void EmitPeaceWorldLog(DiplomacyOverhaul.Treaty pTreaty, int pCededCount, Vector2 pWhere, Kingdom pAttacker, Kingdom pDefender, Kingdom pWinner, Kingdom pLoser)
         {
             try
             {
@@ -428,9 +433,9 @@ namespace DiplomacyOverhaul.Revolution
                 }
                 else
                 {
-                    string logId = pTreaty == DiplomacyOverhaul.Treaty.Reparations
-                        ? DiplomacyOverhaul.WorldLogs.PeaceReparations
-                        : DiplomacyOverhaul.WorldLogs.PeaceCession;
+                    string logId = pCededCount > 0
+                        ? DiplomacyOverhaul.WorldLogs.PeaceCession
+                        : DiplomacyOverhaul.WorldLogs.PeaceReparations;
                     DiplomacyOverhaul.WorldLogs.Add(
                         logId,
                         pWhere,
@@ -518,6 +523,7 @@ namespace DiplomacyOverhaul.Revolution
             {
                 if (leader != null && leader.isAlive())
                 {
+                    RevState.MarkAssassinating(leader.id);
                     if (leader.hasTrait(RevTraits.Ideal)) leader.removeTrait(RevTraits.Ideal);
                     leader.getHit(leader.getHealth() + 99999f, false, AttackType.Other, null, false, false);
                 }
@@ -541,8 +547,9 @@ namespace DiplomacyOverhaul.Revolution
 
             Actor restoredKing = null;
             City cap = pKingdom.capital;
+            WorldTile capTile = cap != null && cap.isAlive() ? cap.getTile() : null;
 
-            // 仅原旧政体革命召回流亡王室贵族；共和国激进化战败走温和派宪政复位（不召回贵族）
+            // 仅原旧政体革命召回流亡王室贵族并物理传回首都；共和国激进化战败走温和派宪政复位（不召回贵族）
             if (!wasRepublicOrigin)
             {
                 for (int i = 0; i < exiled.Count; i++)
@@ -553,7 +560,15 @@ namespace DiplomacyOverhaul.Revolution
                     if (noble.isCityLeader() && noble.city != null && noble.kingdom != pKingdom)
                         noble.city.removeLeader();
                     noble.setKingdom(pKingdom);
-                    if (cap != null && cap.isAlive()) noble.joinCity(cap);
+                    if (cap != null && cap.isAlive())
+                    {
+                        noble.joinCity(cap);
+                        if (capTile != null)
+                        {
+                            noble.cancelAllBeh();
+                            noble.spawnOn(capTile);
+                        }
+                    }
                     if (restoredKing == null && (formerClanId < 0 || (noble.clan != null && noble.clan.id == formerClanId)))
                         restoredKing = noble;
                 }
@@ -571,22 +586,30 @@ namespace DiplomacyOverhaul.Revolution
 
         public static void CheckRenewedCounterWars(Kingdom pRevKingdom)
         {
-            if (pRevKingdom == null || !pRevKingdom.isAlive()) return;
+            if (pRevKingdom == null || !pRevKingdom.isAlive() || pRevKingdom.capital == null) return;
             if (Date.getCurrentYear() < RevState.GetTruceUntil(pRevKingdom)) return;
             if (World.world?.kingdoms == null) return;
+
+            float mapDiag = Mathf.Max(64f, Mathf.Sqrt(MapBox.width * MapBox.width + MapBox.height * MapBox.height));
+            float maxDist = mapDiag * RenewedCounterDistRatio;
+            Vector2 revPos = pRevKingdom.capital.city_center;
 
             var readyCoalition = new List<Kingdom>();
             foreach (Kingdom other in World.world.kingdoms)
             {
-                if (other == null || !other.isAlive() || !other.isCiv() || other == pRevKingdom) continue;
+                if (other == null || !other.isAlive() || !other.isCiv() || other == pRevKingdom || other.capital == null) continue;
                 if (!IsOldRegime(other) || RevState.IsAtWar(other)) continue;
+                if (Vector2.Distance(other.capital.city_center, revPos) > maxDist) continue;
 
                 int readyThreshold = other.countCities() * 10;
                 if (readyThreshold < 12) readyThreshold = 12;
                 if (other.countTotalWarriors() < readyThreshold) continue;
 
-                if (Randy.randomChance(0.35f))
+                if (Randy.randomChance(RenewedCounterJoinChance))
+                {
                     readyCoalition.Add(other);
+                    if (readyCoalition.Count >= RenewedCounterMaxJoinersPerYear) break;
+                }
             }
 
             if (readyCoalition.Count == 0) return;
@@ -595,8 +618,7 @@ namespace DiplomacyOverhaul.Revolution
             War war = RevWars.StartOrJoinCounterWar(readyCoalition, pRevKingdom);
             if (war != null && !hadActiveWar)
             {
-                Vector2 pos = pRevKingdom.capital != null ? pRevKingdom.capital.city_center : Vector2.zero;
-                RevLogs.Emit(RevLogs.CounterWar, pos, null, pRevKingdom, readyCoalition[0].name, pRevKingdom.name);
+                RevLogs.Emit(RevLogs.CounterWar, revPos, null, pRevKingdom, readyCoalition[0].name, pRevKingdom.name);
             }
         }
     }

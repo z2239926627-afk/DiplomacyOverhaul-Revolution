@@ -15,17 +15,12 @@ namespace DiplomacyOverhaul.Revolution
         {
             try
             {
-                // 校验前置模组《外交大修》已加载
-                if (typeof(DiplomacyOverhaul.Core) == null)
-                {
-                    LogError("未检测到前置模组《外交大修 Diplomacy Overhaul》，子模组将不会启用。");
-                    return;
-                }
-
                 string folder = GetDeclaration().FolderPath;
+                string version = GetDeclaration().Version;
                 LoadLocales(folder);
 
                 RevConfig.Config = GetConfig();
+                RevDebugLogger.Init(version);
                 RevIcons.Load(folder);
                 RevTraits.Init();
                 RevWars.Init();
@@ -36,7 +31,8 @@ namespace DiplomacyOverhaul.Revolution
                 _harmony = new Harmony(HarmonyId);
                 _harmony.PatchAll(typeof(Main).Assembly);
 
-                LogInfo($"大革命与共和国 (Age of Revolution) v{GetDeclaration().Version} 加载完成，已适配《外交大修》。");
+                RevDebugLogger.LogStartupSummary(version);
+                LogInfo($"大革命与共和国 (Age of Revolution) v{version} 加载完成，已适配《外交大修》。");
             }
             catch (Exception e)
             {

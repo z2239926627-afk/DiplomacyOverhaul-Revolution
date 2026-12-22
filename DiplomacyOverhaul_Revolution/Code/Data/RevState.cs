@@ -93,8 +93,8 @@ namespace DiplomacyOverhaul.Revolution
         // 热路径单表值类型缓存（供 Actor.updateStats 无锁单次查表）
         static readonly ConcurrentDictionary<long, RevKingdomFastState> _fastStates = new ConcurrentDictionary<long, RevKingdomFastState>();
         static readonly ConcurrentDictionary<long, long> _leaderToKingdom = new ConcurrentDictionary<long, long>();
+        static readonly HashSet<long> _pendingAssassinationIds = new HashSet<long>();
         static volatile bool _cacheDirty = true;
-        static long _cachedCentralId = -1;
 
         /// <summary>
         /// 重入保护标志：在复辟处决或低潮刺杀内部主动击杀领袖时，临时屏蔽 Actor.die 回调，避免二次触发。
@@ -110,7 +110,7 @@ namespace DiplomacyOverhaul.Revolution
         {
             _fastStates.Clear();
             _leaderToKingdom.Clear();
-            _cachedCentralId = -1;
+            _pendingAssassinationIds.Clear();
             _cacheDirty = true;
             SuppressLeaderDeathHook = false;
             SuppressEndWarHook = false;
@@ -126,7 +126,6 @@ namespace DiplomacyOverhaul.Revolution
         {
             _fastStates.Clear();
             _leaderToKingdom.Clear();
-            _cachedCentralId = -1;
             _cacheDirty = false;
 
             if (World.world?.kingdoms == null) return;
@@ -150,7 +149,6 @@ namespace DiplomacyOverhaul.Revolution
                 };
                 long lid = GetLeaderId(pKingdom);
                 if (lid >= 0) _leaderToKingdom[lid] = pKingdom.id;
-                if (kind == RevRegimeKind.RevolutionaryLeagueCentral) _cachedCentralId = pKingdom.id;
             }
             else if (kind == RevRegimeKind.RepublicanFederation)
             {
@@ -206,6 +204,14 @@ namespace DiplomacyOverhaul.Revolution
         /// <summary>Actor.die 极速前置过滤：无追踪领袖或非领袖死亡在 O(1) 内直接跳过。</summary>
         public static bool IsTrackedLeaderFast(long pActorId) =>
             pActorId >= 0 && !_leaderToKingdom.IsEmpty && _leaderToKingdom.ContainsKey(pActorId);
+
+        public static void MarkAssassinating(long pActorId)
+        {
+            if (pActorId >= 0) _pendingAssassinationIds.Add(pActorId);
+        }
+
+        public static bool ConsumeAssassinating(long pActorId) =>
+            pActorId >= 0 && _pendingAssassinationIds.Remove(pActorId);
 
         /// <summary>安全检测王国当前是否处于战争状态（兼容 WorldBox 全版本）。</summary>
         public static bool IsAtWar(Kingdom pKingdom) =>
@@ -513,17 +519,20 @@ namespace DiplomacyOverhaul.Revolution
         {
             if (pKingdom?.data == null) return;
             if (GetKind(pKingdom) == RevRegimeKind.RepublicanFederation)
-                SetKind(pKingdom, RevRegimeKind.None);
-            SetFedId(pKingdom, -1);
-            pKingdom.data.set(KeyFedCentral, 0);
-            SetFedTerms(pKingdom, 0);
-            pKingdom.data.set(KeyFedLastDiet, 0);
-            pKingdom.data.set(KeyFedSoloYears, 0);
-            pKingdom.data.set(KeyFedLastLibWar, 0);
-            pKingdom.data.set(KeyFedLastBill, "");
-            pKingdom.data.set(KeyFedPendingBill, "");
-            pKingdom.data.set(KeyFedLockedMask, 0);
-            pKingdom.data.set(KeyFedLastElection, "");
+                pKingdom.data.removeInt(KeyKind);
+            pKingdom.data.removeString(KeyFedId);
+            pKingdom.data.removeInt(KeyFedCentral);
+            pKingdom.data.removeInt(KeyFedTerms);
+            pKingdom.data.removeInt(KeyFedLastDiet);
+            pKingdom.data.removeInt(KeyFedSoloYears);
+            pKingdom.data.removeInt(KeyFedLastLibWar);
+            pKingdom.data.removeInt(KeyFedStructure);
+            pKingdom.data.removeInt(KeyFedDefense);
+            pKingdom.data.removeInt(KeyFedProtectorate);
+            pKingdom.data.removeString(KeyFedLastBill);
+            pKingdom.data.removeString(KeyFedPendingBill);
+            pKingdom.data.removeInt(KeyFedLockedMask);
+            pKingdom.data.removeString(KeyFedLastElection);
             _fastStates.TryRemove(pKingdom.id, out _);
         }
 
@@ -539,8 +548,6 @@ namespace DiplomacyOverhaul.Revolution
             if (pKingdom?.data == null) return;
             pKingdom.data.set(KeyKind, (int)pKind);
 
-            if (pKind == RevRegimeKind.RevolutionaryLeagueCentral) _cachedCentralId = pKingdom.id;
-            else if (_cachedCentralId == pKingdom.id) _cachedCentralId = -1;
 
             RefreshKingdomFastState(pKingdom);
         }
@@ -555,7 +562,8 @@ namespace DiplomacyOverhaul.Revolution
         public static void SetStage(Kingdom pKingdom, RevStage pStage)
         {
             if (pKingdom?.data == null) return;
-            pKingdom.data.set(KeyStage, (int)pStage);
+            if (pStage == RevStage.None) pKingdom.data.removeInt(KeyStage);
+            else pKingdom.data.set(KeyStage, (int)pStage);
             if (_fastStates.TryGetValue(pKingdom.id, out RevKingdomFastState s) && s.IsRev)
             {
                 s.RevStage = pStage;
@@ -824,23 +832,19 @@ namespace DiplomacyOverhaul.Revolution
         public static void SetLeagueCentralId(Kingdom pKingdom, long pCentralId) =>
             pKingdom.data.set(KeyLeagueCentralId, pCentralId >= 0 ? pCentralId.ToString(CultureInfo.InvariantCulture) : "");
 
-        public static Kingdom GetActiveCentralState()
+        public static Kingdom GetLeagueCentralFor(Kingdom pKingdom)
         {
-            EnsureCache();
-            if (_cachedCentralId >= 0)
+            if (pKingdom == null || !pKingdom.isAlive()) return null;
+            RevRegimeKind kind = GetKind(pKingdom);
+            if (kind == RevRegimeKind.RevolutionaryLeagueCentral) return pKingdom;
+            if (kind == RevRegimeKind.RevolutionaryLeagueMember)
             {
-                Kingdom ck = World.world?.kingdoms?.get(_cachedCentralId);
-                if (ck != null && ck.isAlive() && GetKind(ck) == RevRegimeKind.RevolutionaryLeagueCentral)
-                    return ck;
-                _cachedCentralId = -1;
-            }
-            if (World.world?.kingdoms == null) return null;
-            foreach (Kingdom k in World.world.kingdoms)
-            {
-                if (k != null && k.isAlive() && GetKind(k) == RevRegimeKind.RevolutionaryLeagueCentral)
+                long cid = GetLeagueCentralId(pKingdom);
+                if (cid >= 0)
                 {
-                    _cachedCentralId = k.id;
-                    return k;
+                    Kingdom ck = World.world?.kingdoms?.get(cid);
+                    if (ck != null && ck.isAlive() && GetKind(ck) == RevRegimeKind.RevolutionaryLeagueCentral)
+                        return ck;
                 }
             }
             return null;
@@ -878,7 +882,8 @@ namespace DiplomacyOverhaul.Revolution
         public static void MarkCityCommittee(City pCity, bool pActive)
         {
             if (pCity?.data == null) return;
-            pCity.data.set(KeyCommittee, pActive ? 1 : 0);
+            if (pActive) pCity.data.set(KeyCommittee, 1);
+            else pCity.data.removeInt(KeyCommittee);
         }
 
         public static bool HasCityCommittee(City pCity)
@@ -891,21 +896,24 @@ namespace DiplomacyOverhaul.Revolution
         public static void ClearRevolution(Kingdom pKingdom)
         {
             if (pKingdom?.data == null) return;
-            SetLeaderId(pKingdom, -1);
-            SetKind(pKingdom, RevRegimeKind.None);
-            SetStage(pKingdom, RevStage.None);
-            SetLeagueCentralId(pKingdom, -1);
-            SetStartYear(pKingdom, 0);
-            SetLeagueReviewYear(pKingdom, 0);
-            SetLastYearCities(pKingdom, 0);
-            ResetSplitCapturedThisYear(pKingdom);
-            SetProgress(pKingdom, 0f);
-            pKingdom.data.set(KeyZeal, 0f);
-            SetTruceUntil(pKingdom, 0);
-            SetFormerForm(pKingdom, 0);
-            SetFormerClanId(pKingdom, -1);
-            SetFeudalRootId(pKingdom, -1);
-            SaveExiledNobles(pKingdom, null);
+            long oldLeader = GetLeaderId(pKingdom);
+            if (oldLeader >= 0) _leaderToKingdom.TryRemove(oldLeader, out _);
+            pKingdom.data.removeString(KeyLeaderId);
+            pKingdom.data.removeInt(KeyKind);
+            pKingdom.data.removeInt(KeyStage);
+            pKingdom.data.removeString(KeyLeagueCentralId);
+            pKingdom.data.removeInt(KeyStartYear);
+            pKingdom.data.removeInt(KeyLeagueReviewYear);
+            pKingdom.data.removeInt(KeyLastYearCities);
+            pKingdom.data.removeInt(KeySplitCapturedYear);
+            pKingdom.data.removeFloat(KeyProgress);
+            pKingdom.data.removeFloat(KeyZeal);
+            pKingdom.data.removeInt(KeyTruceUntilYear);
+            pKingdom.data.removeInt(KeyFormerForm);
+            pKingdom.data.removeString(KeyFormerClanId);
+            pKingdom.data.removeString(KeyFeudalRootId);
+            pKingdom.data.removeString(KeyExiledNobles);
+            _fastStates.TryRemove(pKingdom.id, out _);
         }
     }
 }

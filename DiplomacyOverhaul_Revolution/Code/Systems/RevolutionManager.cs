@@ -28,9 +28,20 @@ namespace DiplomacyOverhaul.Revolution
             "vd_cycle_collapse"
         };
 
+        static int _lastYearlyYear = int.MinValue;
+
+        public static void ResetSession()
+        {
+            _lastYearlyYear = int.MinValue;
+        }
+
         public static void YearlyAll()
         {
             if (!RevSafety.Active || World.world?.kingdoms == null) return;
+
+            int curYear = Date.getCurrentYear();
+            if (curYear == _lastYearlyYear) return;
+            _lastYearlyYear = curYear;
 
             RevState.EnsureCache();
 
@@ -134,7 +145,7 @@ namespace DiplomacyOverhaul.Revolution
             RevState.SetLeaderId(pKingdom, leader.id);
             RevState.SetStartYear(pKingdom, curYear);
             RevState.SetZeal(pKingdom, InitialZeal);
-            RevState.SetTruceUntil(pKingdom, curYear);
+            RevState.SetTruceUntil(pKingdom, curYear + 3);
             RevState.SetLastYearCities(pKingdom, pKingdom.countCities());
             RevState.ResetSplitCapturedThisYear(pKingdom);
 
@@ -201,7 +212,7 @@ namespace DiplomacyOverhaul.Revolution
             ApplyZealDelta(pKingdom, -8f, false, false);
         }
 
-        static Actor PickSuccessorFromCommittee(Kingdom pKingdom)
+        static Actor PickSuccessorFromCommittee(Kingdom pKingdom, Actor pExclude = null)
         {
             Actor best = null;
             float bestScore = float.MinValue;
@@ -217,7 +228,7 @@ namespace DiplomacyOverhaul.Revolution
                     best = cand;
                 }
             }
-            return best ?? PickLeader(pKingdom);
+            return best ?? PickLeader(pKingdom, pExclude);
         }
 
         static void TickRevolutionary(Kingdom pKingdom)
@@ -277,11 +288,12 @@ namespace DiplomacyOverhaul.Revolution
             RevTraits.SyncKingdomTraits(pKingdom);
             RevSituation.Sync(pKingdom);
 
-            // 3. 革命疲态期刺杀事件：扣除 25 点热情度并引发热月动荡，仅当热情跌破 20 时正式失败
+            // 3. 革命疲态期刺杀事件：getHit 会在下一帧才完成死亡判定，因此登记防重入 ID 后当帧直接结算刺杀
             if (stage == RevStage.Ebb && Randy.randomChance(RevConfig.AssassinationChance))
             {
                 Vector2 pos = leader.current_position;
                 string leaderName = leader.getName();
+                RevState.MarkAssassinating(leader.id);
                 RevState.SuppressLeaderDeathHook = true;
                 try
                 {
@@ -292,33 +304,32 @@ namespace DiplomacyOverhaul.Revolution
                 {
                     RevState.SuppressLeaderDeathHook = false;
                 }
-                if (!leader.isAlive())
-                {
-                    RevLogs.Emit(RevLogs.Assassinated, pos, leader, pKingdom, pKingdom.name, leaderName);
-                    float afterAssassination = Mathf.Clamp(zeal - 25f, 0f, 100f);
-                    RevState.SetZeal(pKingdom, afterAssassination);
-                    RevStage nextStage = RevState.StageFromZeal(afterAssassination);
-                    RevState.SetStage(pKingdom, nextStage);
-                    RevTraits.SyncKingdomTraits(pKingdom);
-                    RevSituation.Sync(pKingdom);
 
-                    if (nextStage == RevStage.Failure)
-                    {
-                        FailRevolution(pKingdom, true, false);
-                        return;
-                    }
-                    // 险境幸存：革命委员会推举紧急继任者
-                    Actor emergency = PickSuccessorFromCommittee(pKingdom);
-                    if (emergency == null)
-                    {
-                        FailRevolution(pKingdom, true, false);
-                        return;
-                    }
-                    emergency.addTrait(RevTraits.Ideal);
-                    pKingdom.setKing(emergency);
-                    RevState.SetLeaderId(pKingdom, emergency.id);
-                    RevLogs.Emit(RevLogs.LeaderReplaced, pos, emergency, pKingdom, pKingdom.name, emergency.getName());
+                RevLogs.Emit(RevLogs.Assassinated, pos, leader, pKingdom, pKingdom.name, leaderName);
+                float afterAssassination = Mathf.Clamp(zeal - 25f, 0f, 100f);
+                RevState.SetZeal(pKingdom, afterAssassination);
+                RevStage nextStage = RevState.StageFromZeal(afterAssassination);
+                RevState.SetStage(pKingdom, nextStage);
+                RevTraits.SyncKingdomTraits(pKingdom);
+                RevSituation.Sync(pKingdom);
+
+                if (nextStage == RevStage.Failure)
+                {
+                    FailRevolution(pKingdom, true, false);
+                    return;
                 }
+                // 险境幸存：革命委员会推举紧急继任者（排除刚遇刺的领袖）
+                Actor emergency = PickSuccessorFromCommittee(pKingdom, leader);
+                if (emergency == null)
+                {
+                    FailRevolution(pKingdom, true, false);
+                    return;
+                }
+                emergency.addTrait(RevTraits.Ideal);
+                pKingdom.setKing(emergency);
+                RevState.SetLeaderId(pKingdom, emergency.id);
+                RevLogs.Emit(RevLogs.LeaderReplaced, pos, emergency, pKingdom, pKingdom.name, emergency.getName());
+                return;
             }
 
             if (stage == RevStage.Failure)
@@ -516,7 +527,7 @@ namespace DiplomacyOverhaul.Revolution
             }
         }
 
-        static Actor PickLeader(Kingdom pKingdom)
+        static Actor PickLeader(Kingdom pKingdom, Actor pExclude = null)
         {
             Actor bestPrime = null;
             float bestPrimeScore = float.MinValue;
@@ -526,7 +537,7 @@ namespace DiplomacyOverhaul.Revolution
 
             foreach (Actor a in pKingdom.units)
             {
-                if (a == null || !a.isAlive() || !a.isAdult()) continue;
+                if (a == null || !a.isAlive() || !a.isAdult() || a == pExclude) continue;
                 float score = a.stats["diplomacy"] + a.stats["stewardship"] + a.stats["warfare"];
                 if (royalClanId >= 0 && a.clan != null && a.clan.id == royalClanId) score -= 2f;
 
@@ -547,14 +558,17 @@ namespace DiplomacyOverhaul.Revolution
         static void PurgeNobility(Kingdom pKingdom, Actor pLeader)
         {
             var exiledIds = new List<long>();
+            long royalClanId = RevState.GetFormerClanId(pKingdom);
             Kingdom refuge = FindRefugeMonarchy(pKingdom);
             City refugeCity = refuge?.capital;
+            WorldTile refugeTile = refugeCity != null && refugeCity.isAlive() ? refugeCity.getTile() : null;
 
             var toProcess = new List<Actor>();
             foreach (Actor a in pKingdom.units)
             {
                 if (a == null || !a.isAlive() || a == pLeader) continue;
-                if (a.isKing() || a.hasClan()) toProcess.Add(a);
+                bool isRoyal = a.isKing() || (royalClanId > 0 && a.clan != null && a.clan.id == royalClanId);
+                if (isRoyal) toProcess.Add(a);
             }
 
             if (pKingdom.hasKing() && pKingdom.king != pLeader)
@@ -572,10 +586,11 @@ namespace DiplomacyOverhaul.Revolution
                 {
                     noble.setKingdom(refuge);
                     noble.joinCity(refugeCity);
-                }
-                else
-                {
-                    if (noble.clan != null) noble.setClan(null);
+                    if (refugeTile != null)
+                    {
+                        noble.cancelAllBeh();
+                        noble.spawnOn(refugeTile);
+                    }
                 }
             }
 
@@ -585,15 +600,27 @@ namespace DiplomacyOverhaul.Revolution
         static Kingdom FindRefugeMonarchy(Kingdom pExclude)
         {
             if (World.world?.kingdoms == null) return null;
-            Kingdom best = null;
+            Vector2 origin = pExclude?.capital != null ? pExclude.capital.city_center : Vector2.zero;
+            Kingdom bestMonarchy = null;
+            float bestMonD2 = float.MaxValue;
+            Kingdom bestFallback = null;
+            float bestFbD2 = float.MaxValue;
+
             foreach (Kingdom k in World.world.kingdoms)
             {
                 if (k == null || !k.isAlive() || !k.isCiv() || k == pExclude) continue;
                 if (RevState.IsRevolutionary(k) || k.capital == null) continue;
-                if (!DiplomacyOverhaul.Government.IsRepublic(k)) return k;
-                if (best == null) best = k;
+                float d2 = Vector2.SqrMagnitude(k.capital.city_center - origin);
+                if (!DiplomacyOverhaul.Government.IsRepublic(k))
+                {
+                    if (d2 < bestMonD2) { bestMonD2 = d2; bestMonarchy = k; }
+                }
+                else
+                {
+                    if (d2 < bestFbD2) { bestFbD2 = d2; bestFallback = k; }
+                }
             }
-            return best;
+            return bestMonarchy ?? bestFallback;
         }
 
         static void InstallCommitteeForCity(City pCity, Actor pLeader)
@@ -657,20 +684,11 @@ namespace DiplomacyOverhaul.Revolution
             }
             if (orphans.Count == 0) return;
 
-            RevState.SuppressLeaderDeathHook = true;
-            try
+            for (int i = 0; i < orphans.Count; i++)
             {
-                for (int i = 0; i < orphans.Count; i++)
-                {
-                    Actor a = orphans[i];
-                    if (a == null || !a.isAlive()) continue;
-                    if (a.hasTrait(RevTraits.Ideal)) a.removeTrait(RevTraits.Ideal);
-                    a.getHit(a.getHealth() + 99999f, false, AttackType.Other, null, false, false);
-                }
-            }
-            finally
-            {
-                RevState.SuppressLeaderDeathHook = false;
+                Actor a = orphans[i];
+                if (a == null || !a.isAlive()) continue;
+                if (a.hasTrait(RevTraits.Ideal)) a.removeTrait(RevTraits.Ideal);
             }
         }
 
@@ -706,6 +724,7 @@ namespace DiplomacyOverhaul.Revolution
             {
                 if (leader != null && leader.isAlive())
                 {
+                    RevState.MarkAssassinating(leader.id);
                     if (leader.hasTrait(RevTraits.Ideal)) leader.removeTrait(RevTraits.Ideal);
                     leader.getHit(leader.getHealth() + 99999f, false, AttackType.Other, null, false, false);
                 }

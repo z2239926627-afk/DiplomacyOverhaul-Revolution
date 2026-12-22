@@ -197,5 +197,7 @@
   "opinion_rev_liberation_grace": "解放之恩",
   "plot_rev_plot_elevate_fed": "立宪升格共和联邦",
   "plot_rev_plot_elevate_fed_info": "$initiator$ 正在推动所属纯共和联盟签署联邦宪章，原地升格为共和联邦",
-  "plot_rev_plot_elevate_fed_info_base": "持续满 10 年且成员全为独立共和国的普通联盟签署宪章，原地升格为共和联邦"
+  "plot_rev_plot_elevate_fed_info_base": "持续满 10 年且成员全为独立共和国的普通联盟签署宪章，原地升格为共和联邦",
+  "rev_debug_log": "调试日志落盘",
+  "rev_debug_log Description": "开启后将本模组运行事件、NML 信息与异常堆栈写入游戏数据目录的 revolution_debug.log（默认关闭，超 2MB 自动轮转）"
 }

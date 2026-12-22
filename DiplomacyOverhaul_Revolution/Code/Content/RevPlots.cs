@@ -43,7 +43,9 @@ namespace DiplomacyOverhaul.Revolution
                     Kingdom target = a.plot.target_kingdom;
                     return RepublicanFederation.IsEligibleOrdinaryRepublic(a.kingdom) &&
                            RepublicanFederation.IsEligibleOrdinaryRepublic(target) &&
-                           !a.kingdom.isEnemy(target);
+                           !a.kingdom.isEnemy(target) &&
+                           !RevState.IsAtWar(a.kingdom) &&
+                           !RevState.IsAtWar(target);
                 },
                 execute: a =>
                 {
@@ -95,7 +97,9 @@ namespace DiplomacyOverhaul.Revolution
                     if (!ValidKing(a) || a.plot?.target_kingdom == null) return false;
                     Kingdom central = a.plot.target_kingdom;
                     if (!RepublicanFederation.IsEligibleOrdinaryRepublic(a.kingdom) ||
+                        RevState.IsAtWar(a.kingdom) ||
                         !central.isAlive() || !RevState.IsFederation(central) ||
+                        RepublicanFederation.IsFederationAtWar(central) ||
                         a.kingdom.isEnemy(central)) return false;
                     var fedMembers = RepublicanFederation.GetFormalMembers(central);
                     for (int i = 0; i < fedMembers.Count; i++)
@@ -108,8 +112,10 @@ namespace DiplomacyOverhaul.Revolution
                 execute: a =>
                 {
                     if (!ValidKing(a) || a.plot?.target_kingdom == null) return false;
+                    if (RevState.IsAtWar(a.kingdom)) return false;
                     Kingdom central = RepublicanFederation.FindCentralFor(a.plot.target_kingdom);
-                    return central != null && RepublicanFederation.JoinAsMember(central, a.kingdom, true);
+                    return central != null && !RepublicanFederation.IsFederationAtWar(central) &&
+                           RepublicanFederation.JoinAsMember(central, a.kingdom, true);
                 },
                 descKey: "plot_rev_plot_join_federation_info"
             );
@@ -120,9 +126,9 @@ namespace DiplomacyOverhaul.Revolution
                 canStart: a =>
                 {
                     if (!ValidKing(a) || !RevState.IsFederation(a.kingdom)) return false;
-                    if (RevState.IsFedCentral(a.kingdom)) return false;
+                    if (RevState.IsFedCentral(a.kingdom) || RevState.IsAtWar(a.kingdom)) return false;
                     Kingdom central = RepublicanFederation.FindCentralFor(a.kingdom);
-                    if (central == null || central == a.kingdom) return false;
+                    if (central == null || central == a.kingdom || RepublicanFederation.IsFederationAtWar(central)) return false;
                     int elapsed = Date.getCurrentYear() - RevState.GetFedLastDiet(central);
                     if (elapsed < 8) return false;
                     int myPow = DiplomacyOverhaul.Vassals.Power(a.kingdom);
@@ -137,8 +143,10 @@ namespace DiplomacyOverhaul.Revolution
                     p.target_kingdom = central;
                     return true;
                 },
-                shouldContinue: a => ValidKing(a) && RevState.IsFederation(a.kingdom) && !RevState.IsFedCentral(a.kingdom),
-                execute: a => ValidKing(a) && RepublicanFederation.RunFederalDiet(a.kingdom, true),
+                shouldContinue: a => ValidKing(a) && RevState.IsFederation(a.kingdom) && !RevState.IsFedCentral(a.kingdom) &&
+                                     !RevState.IsAtWar(a.kingdom) && !RepublicanFederation.IsFederationAtWar(a.kingdom),
+                execute: a => ValidKing(a) && !RevState.IsAtWar(a.kingdom) && !RepublicanFederation.IsFederationAtWar(a.kingdom) &&
+                              RepublicanFederation.RunFederalDiet(a.kingdom, true),
                 descKey: "plot_rev_plot_fed_diet_info"
             );
 
@@ -148,9 +156,9 @@ namespace DiplomacyOverhaul.Revolution
                 canStart: a =>
                 {
                     if (!ValidKing(a) || !RevState.IsFederation(a.kingdom)) return false;
-                    if (RevState.IsFedCentral(a.kingdom)) return false;
+                    if (RevState.IsFedCentral(a.kingdom) || RevState.IsAtWar(a.kingdom)) return false;
                     Kingdom central = RepublicanFederation.FindCentralFor(a.kingdom);
-                    if (central == null || central == a.kingdom) return false;
+                    if (central == null || central == a.kingdom || RepublicanFederation.IsFederationAtWar(central)) return false;
                     int op = RepublicanFederation.GetOpinion(a.kingdom, central);
                     int threshold = FederalDiet.GetSecedeThreshold(RevState.GetFedStructure(central));
                     return op <= threshold;
@@ -166,8 +174,10 @@ namespace DiplomacyOverhaul.Revolution
                 shouldContinue: a =>
                 {
                     if (!ValidKing(a) || !RevState.IsFederation(a.kingdom) || RevState.IsFedCentral(a.kingdom)) return false;
+                    if (RevState.IsAtWar(a.kingdom)) return false;
                     Kingdom central = RepublicanFederation.FindCentralFor(a.kingdom);
-                    return central != null && RepublicanFederation.GetOpinion(a.kingdom, central) <= 0;
+                    return central != null && !RepublicanFederation.IsFederationAtWar(central) &&
+                           RepublicanFederation.GetOpinion(a.kingdom, central) <= 0;
                 },
                 execute: a => ValidKing(a) && RepublicanFederation.SecedeMember(a.kingdom),
                 descKey: "plot_rev_plot_fed_secede_info"

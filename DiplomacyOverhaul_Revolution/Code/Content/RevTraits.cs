@@ -80,16 +80,16 @@ namespace DiplomacyOverhaul.Revolution
                 needs_to_be_explored = false
             };
             ideal.base_stats = new BaseStats();
-            ideal.base_stats["diplomacy"] = 25f;
-            ideal.base_stats["stewardship"] = 25f;
-            ideal.base_stats["warfare"] = 25f;
-            ideal.base_stats["intelligence"] = 20f;
-            ideal.base_stats["health"] = 500f;
-            ideal.base_stats["damage"] = 45f;
-            ideal.base_stats["armor"] = 25f;
-            ideal.base_stats["speed"] = 20f;
-            ideal.base_stats["critical_chance"] = 0.25f;
-            ideal.base_stats["lifespan"] = 30f;
+            ideal.base_stats["diplomacy"] = 20f;
+            ideal.base_stats["stewardship"] = 20f;
+            ideal.base_stats["warfare"] = 20f;
+            ideal.base_stats["intelligence"] = 15f;
+            ideal.base_stats["health"] = 150f;
+            ideal.base_stats["damage"] = 12f;
+            ideal.base_stats["armor"] = 8f;
+            ideal.base_stats["speed"] = 8f;
+            ideal.base_stats["critical_chance"] = 0.10f;
+            ideal.base_stats["lifespan"] = 15f;
             ActorTrait savedIdeal = DiplomacyOverhaul.Core.Upsert(AssetManager.traits, ideal);
             savedIdeal.base_stats = ideal.base_stats;
             savedIdeal.cached_sprite = null;
@@ -114,7 +114,11 @@ namespace DiplomacyOverhaul.Revolution
                     if (!RevSafety.Active || pMain == null || pTarget == null) return 0;
                     bool mainRev = RevState.IsRevolutionary(pMain);
                     bool targetRev = RevState.IsRevolutionary(pTarget);
-                    return mainRev != targetRev ? -180 : 0;
+                    if (mainRev == targetRev) return 0;
+                    Kingdom nonRev = mainRev ? pTarget : pMain;
+                    if (RevState.IsFederation(nonRev) || DiplomacyOverhaul.Government.IsRepublic(nonRev))
+                        return -50;
+                    return -180;
                 }
             });
 

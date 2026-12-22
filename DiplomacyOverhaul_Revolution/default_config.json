@@ -35,6 +35,12 @@
       "Type": "SWITCH",
       "IconPath": "ui/Icons/rev_plot_fed_diet",
       "BoolVal": true
+    },
+    {
+      "Id": "rev_debug_log",
+      "Type": "SWITCH",
+      "IconPath": "ui/Icons/rev_sit_revolution",
+      "BoolVal": false
     }
   ]
 }

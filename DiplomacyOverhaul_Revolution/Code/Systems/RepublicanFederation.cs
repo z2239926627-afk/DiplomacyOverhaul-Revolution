@@ -230,6 +230,19 @@ namespace DiplomacyOverhaul.Revolution
             return list;
         }
 
+        public static bool IsFederationAtWar(Kingdom pMember)
+        {
+            if (pMember == null || !pMember.isAlive()) return false;
+            if (RevState.IsAtWar(pMember)) return true;
+            List<Kingdom> members = GetFormalMembers(pMember);
+            for (int i = 0; i < members.Count; i++)
+            {
+                if (members[i] != null && members[i].isAlive() && RevState.IsAtWar(members[i]))
+                    return true;
+            }
+            return false;
+        }
+
         public static Kingdom FindCentralFor(Kingdom pMember)
         {
             List<Kingdom> members = GetFormalMembers(pMember);
@@ -244,6 +257,7 @@ namespace DiplomacyOverhaul.Revolution
         {
             if (!IsEligibleOrdinaryRepublic(pInitiator) || !IsEligibleOrdinaryRepublic(pPartner)) return false;
             if (pInitiator == pPartner || pInitiator.isEnemy(pPartner)) return false;
+            if (RevState.IsAtWar(pInitiator) || RevState.IsAtWar(pPartner)) return false;
 
             Alliance alliance = null;
             Alliance shared = pInitiator.hasAlliance() ? pInitiator.getAlliance() : null;
@@ -290,7 +304,7 @@ namespace DiplomacyOverhaul.Revolution
         /// </summary>
         public static bool CanElevateOrdinaryAlliance(Kingdom pInitiator)
         {
-            if (!IsEligibleOrdinaryRepublic(pInitiator)) return false;
+            if (!IsEligibleOrdinaryRepublic(pInitiator) || RevState.IsAtWar(pInitiator)) return false;
             Alliance a = pInitiator.getAlliance();
             if (a == null || !a.isAlive() || a.kingdoms_list == null || IsFederationAlliance(a)) return false;
             if (a.data == null || Date.getYearsSince(a.data.created_time) < MinElevateAllianceYears) return false;
@@ -302,7 +316,7 @@ namespace DiplomacyOverhaul.Revolution
             {
                 Kingdom m = a.kingdoms_list[i];
                 if (m == null || !m.isAlive()) continue;
-                if (!IsEligibleOrdinaryRepublic(m)) return false;
+                if (!IsEligibleOrdinaryRepublic(m) || RevState.IsAtWar(m)) return false;
                 aliveCount++;
                 if (m != pInitiator)
                 {
@@ -907,6 +921,7 @@ namespace DiplomacyOverhaul.Revolution
         public static bool SecedeMember(Kingdom pMember)
         {
             if (pMember == null || !pMember.isAlive() || !RevState.IsFederation(pMember)) return false;
+            if (RevState.IsAtWar(pMember) || IsFederationAtWar(pMember)) return false;
             RemoveMemberFromFederation(pMember, true);
             Vector2 pos = pMember.capital != null ? pMember.capital.city_center : Vector2.zero;
             RevLogs.Emit(RevLogs.FedSeceded, pos, pMember.king, pMember, pMember.name);
@@ -1034,15 +1049,28 @@ namespace DiplomacyOverhaul.Revolution
             }
         }
 
+        static bool CanJoinTargetPeacefully(Kingdom pJoiner, Kingdom pCentral)
+        {
+            if (pJoiner == null || pCentral == null || !pCentral.isAlive() || !RevState.IsFedCentral(pCentral)) return false;
+            if (pJoiner.isEnemy(pCentral) || IsFederationAtWar(pCentral)) return false;
+            List<Kingdom> members = GetFormalMembers(pCentral);
+            for (int i = 0; i < members.Count; i++)
+            {
+                if (members[i] != null && members[i].isAlive() && pJoiner.isEnemy(members[i]))
+                    return false;
+            }
+            return true;
+        }
+
         public static Kingdom FindFormPartner(Kingdom pInitiator)
         {
-            if (!IsEligibleOrdinaryRepublic(pInitiator) || World.world?.kingdoms == null) return null;
+            if (!IsEligibleOrdinaryRepublic(pInitiator) || RevState.IsAtWar(pInitiator) || World.world?.kingdoms == null) return null;
             EnsurePlotCacheYear();
             if (_formPartnerCache.TryGetValue(pInitiator.id, out long cachedId))
             {
                 if (cachedId < 0) return null;
                 Kingdom ck = World.world.kingdoms.get(cachedId);
-                if (ck != null && ck != pInitiator && IsEligibleOrdinaryRepublic(ck) && !pInitiator.isEnemy(ck))
+                if (ck != null && ck != pInitiator && IsEligibleOrdinaryRepublic(ck) && !pInitiator.isEnemy(ck) && !RevState.IsAtWar(ck))
                     return ck;
             }
             Kingdom best = null;
@@ -1050,7 +1078,7 @@ namespace DiplomacyOverhaul.Revolution
             foreach (Kingdom k in World.world.kingdoms)
             {
                 if (k == pInitiator || !IsEligibleOrdinaryRepublic(k)) continue;
-                if (pInitiator.isEnemy(k)) continue;
+                if (pInitiator.isEnemy(k) || RevState.IsAtWar(k)) continue;
                 int op = GetOpinion(pInitiator, k);
                 if (op > bestOp)
                 {
@@ -1064,21 +1092,20 @@ namespace DiplomacyOverhaul.Revolution
 
         public static Kingdom FindJoinTargetCentral(Kingdom pJoiner)
         {
-            if (!IsEligibleOrdinaryRepublic(pJoiner) || World.world?.kingdoms == null) return null;
+            if (!IsEligibleOrdinaryRepublic(pJoiner) || RevState.IsAtWar(pJoiner) || World.world?.kingdoms == null) return null;
             EnsurePlotCacheYear();
             if (_joinCentralCache.TryGetValue(pJoiner.id, out long cachedId))
             {
                 if (cachedId < 0) return null;
                 Kingdom ck = World.world.kingdoms.get(cachedId);
-                if (ck != null && ck.isAlive() && RevState.IsFedCentral(ck) && !pJoiner.isEnemy(ck))
+                if (CanJoinTargetPeacefully(pJoiner, ck))
                     return ck;
             }
             Kingdom best = null;
             int bestOp = MinJoinOpinion - 1;
             foreach (Kingdom k in World.world.kingdoms)
             {
-                if (k == null || !k.isAlive() || !RevState.IsFedCentral(k)) continue;
-                if (pJoiner.isEnemy(k)) continue;
+                if (!CanJoinTargetPeacefully(pJoiner, k)) continue;
                 int op = GetOpinion(pJoiner, k);
                 if (op > bestOp)
                 {
