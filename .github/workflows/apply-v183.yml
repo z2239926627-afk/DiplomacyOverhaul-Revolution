@@ -1,1 +1,41 @@
+name: Sync v1.8.3 Release
+on:
+  push:
+    paths:
+      - 'v183_bundle.txt'
+      - '.github/workflows/apply-v183.yml'
+  workflow_dispatch:
 
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack v1.8.3 files and clean up
+        run: |
+          python3 - << 'PY'
+          import base64, json, pathlib, zlib
+          raw = pathlib.Path("v183_bundle.txt").read_text(encoding="utf-8")
+          data = json.loads(zlib.decompress(base64.b64decode("".join(raw.split()))).decode("utf-8"))
+          prefix = pathlib.Path("DiplomacyOverhaul_Revolution") if pathlib.Path("DiplomacyOverhaul_Revolution/mod.json").exists() else pathlib.Path(".")
+          for rel, content in data.items():
+              target = prefix / rel
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_text(content, encoding="utf-8")
+          if "README.md" in data and prefix != pathlib.Path("."):
+              pathlib.Path("README.md").write_text(data["README.md"], encoding="utf-8")
+          print(f"Updated {len(data)} files under {prefix}")
+          PY
+          rm -f v183_bundle.txt .github/workflows/apply-v183.yml
+      - name: Commit and push v1.8.3
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Release v1.8.3: audit fixes, Clock.Yearly deduplication, wartime federation plot guards, debug log switch"
+            git push
+          fi
